@@ -9,11 +9,13 @@ package raft
 
 import (
 	//	"bytes"
+	"bytes"
 	"math/rand"
 	"sync"
 	"time"
 
 	//	"6.5840/labgob"
+	"6.5840/labgob"
 	"6.5840/labrpc"
 	"6.5840/raftapi"
 	"6.5840/tester1"
@@ -81,12 +83,13 @@ func (rf *Raft) GetState() (int, bool) {
 func (rf *Raft) persist() {
 	// Your code here (3C).
 	// Example:
-	// w := new(bytes.Buffer)
-	// e := labgob.NewEncoder(w)
-	// e.Encode(rf.xxx)
-	// e.Encode(rf.yyy)
-	// raftstate := w.Bytes()
-	// rf.persister.Save(raftstate, nil)
+	w := new(bytes.Buffer)
+	e := labgob.NewEncoder(w)
+	e.Encode(rf.term)
+	e.Encode(rf.votedFor)
+	e.Encode(rf.log)
+	raftstate := w.Bytes()
+	rf.persister.Save(raftstate, nil)
 }
 
 // restore previously persisted state.
@@ -96,17 +99,19 @@ func (rf *Raft) readPersist(data []byte) {
 	}
 	// Your code here (3C).
 	// Example:
-	// r := bytes.NewBuffer(data)
-	// d := labgob.NewDecoder(r)
-	// var xxx
-	// var yyy
-	// if d.Decode(&xxx) != nil ||
-	//    d.Decode(&yyy) != nil {
-	//   error...
-	// } else {
-	//   rf.xxx = xxx
-	//   rf.yyy = yyy
-	// }
+	r := bytes.NewBuffer(data)
+	d := labgob.NewDecoder(r)
+	var term int
+	var votedFor int
+	var log []LogEntry
+	if d.Decode(&term) != nil ||
+	   d.Decode(&votedFor) != nil || d.Decode(&log) != nil {
+	  return
+	} else {
+	  rf.term = term
+	  rf.votedFor = votedFor
+	  rf.log = log
+	}
 }
 
 // how many bytes in Raft's persisted log?
@@ -152,6 +157,7 @@ func (rf *Raft) RequestVote(args *RequestVoteArgs, reply *RequestVoteReply) {
 	if args.Term < rf.term {
 		reply.IsVoted = false
 		reply.Term = rf.term
+		rf.persist()
 		return
 	}
 
@@ -176,6 +182,7 @@ func (rf *Raft) RequestVote(args *RequestVoteArgs, reply *RequestVoteReply) {
 		reply.IsVoted = false
 	}
 	reply.Term = rf.term
+	defer rf.persist()
 }
 
 // example code to send a RequestVote RPC to a server.
@@ -229,6 +236,7 @@ func (rf *Raft) Start(command interface{}) (int, int, bool) {
 	// Your code here (3B).
 	rf.mu.Lock()
 	defer rf.mu.Unlock()
+	defer rf.persist()
 
 	term = rf.term
 	if rf.role != RoleLeader {
@@ -317,6 +325,7 @@ func (rf *Raft) startElection() {
 	rf.term++
 	rf.votedFor = rf.me
 	rf.lastHeard = time.Now()
+	rf.persist()
 
 	args := new(RequestVoteArgs)
 
@@ -332,7 +341,6 @@ func (rf *Raft) startElection() {
 	for idx := range rf.peers {
 		if idx == rf.me {
 			continue
-
 		}
 		go func(peer int) {
 			reply := new(RequestVoteReply)
@@ -347,6 +355,7 @@ func (rf *Raft) startElection() {
 				rf.term = reply.Term
 				rf.votedFor = -1
 				rf.role = RoleFollower
+				defer rf.persist()
 				return
 			}
 
@@ -393,6 +402,7 @@ func (rf *Raft) AppendEntries(args *AppendEntriesArgs, reply *AppendEntriesReply
 	if args.Term < rf.term {
 		reply.Term = rf.term
 		reply.Success = false
+		rf.persist()
 		return
 	}
 
@@ -405,6 +415,8 @@ func (rf *Raft) AppendEntries(args *AppendEntriesArgs, reply *AppendEntriesReply
 	rf.lastHeard = time.Now()
 
 	reply.Term = rf.term
+
+	defer rf.persist()
 
 	// 3B
 	if args.PrevLogIndex >= len(rf.log) {
